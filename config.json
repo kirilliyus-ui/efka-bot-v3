@@ -1,0 +1,11 @@
+{
+  "user_name": "Кирилл",
+  "memory": {
+    "learn_every_messages": 10
+  },
+  "initiative": {
+    "check_every_hours": 2,
+    "night_pause_from": 23,
+    "night_pause_to": 8
+  }
+}
