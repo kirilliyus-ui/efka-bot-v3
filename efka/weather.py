@@ -1,4 +1,5 @@
 # efka/weather.py - БЛОК "Погода" (FIX 222, 3.02).
+# FIX 227 (3.08): Губаха - в CITY_MAP + координаты в _COORDS: "Погода в Губахе" больше не зависит от геокодинга предложного падежа ("губахе" -> "губах", а не "губаха).
 # Вынесено из bot.py без изменения логики: города, перевод, прогнозы Open-Meteo / MET Norway / wttr.in.
 # Зависимости: только re + aiohttp. НЕ импортирует bot.py (никаких кругов).
 import re
@@ -22,6 +23,7 @@ CITY_MAP = {
     "ханты": ("Khanty-Mansiysk", "Ханты-Мансийске"),
     "кургане": ("Kurgan", "Кургане"), "курган": ("Kurgan", "Кургане"),
     "кургану": ("Kurgan", "Кургане"), "курганом": ("Kurgan", "Кургане"),
+    "губахе": ("Gubakha", "Губахе"), "губаха": ("Gubakha", "Губахе"), "губаху": ("Gubakha", "Губахе"), "губахой": ("Gubakha", "Губахе"),
 }
 
 # FIX 225 (3.05): слова после "в", которые НЕ города. Иначе "погода в выходные" / "погода в январе"
@@ -295,7 +297,7 @@ async def get_forecast(city_en, city_ru, days):
         days = max(1, min(int(days), 30))
         _requested = days
         days = max(1, min(days, 16))
-        _COORDS = {"Tyumen": (57.15, 65.54), "Moscow": (55.75, 37.61), "Saint Petersburg": (59.93, 30.33), "Novosibirsk": (55.00, 82.95), "Yekaterinburg": (56.83, 60.60), "Kazan": (55.78, 49.12), "Sochi": (43.58, 39.72), "Krasnodar": (45.03, 38.97), "Omsk": (54.98, 73.36), "Chelyabinsk": (55.16, 61.40), "Samara": (53.19, 50.15), "Ufa": (54.73, 55.95), "Krasnoyarsk": (56.01, 92.86), "Perm": (58.01, 56.29), "Voronezh": (51.67, 39.18), "Volgograd": (48.70, 44.51), "Surgut": (61.25, 73.39), "Khanty-Mansiysk": (61.00, 69.00), "Kurgan": (55.45, 65.33)}
+        _COORDS = {"Tyumen": (57.15, 65.54), "Moscow": (55.75, 37.61), "Saint Petersburg": (59.93, 30.33), "Novosibirsk": (55.00, 82.95), "Yekaterinburg": (56.83, 60.60), "Kazan": (55.78, 49.12), "Sochi": (43.58, 39.72), "Krasnodar": (45.03, 38.97), "Omsk": (54.98, 73.36), "Chelyabinsk": (55.16, 61.40), "Samara": (53.19, 50.15), "Ufa": (54.73, 55.95), "Krasnoyarsk": (56.01, 92.86), "Perm": (58.01, 56.29), "Voronezh": (51.67, 39.18), "Volgograd": (48.70, 44.51), "Surgut": (61.25, 73.39), "Khanty-Mansiysk": (61.00, 69.00), "Kurgan": (55.45, 65.33), "Gubakha": (58.85, 57.58)}
         _latlon = _COORDS.get(str(city_en))
         async with aiohttp.ClientSession(headers={"User-Agent": "EfkaBot/1.0"}) as s:
             lat = lon = None
