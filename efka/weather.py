@@ -20,23 +20,224 @@ CITY_MAP = {
     "воронеже": ("Voronezh", "Воронеже"), "волгограде": ("Volgograd", "Волгограде"),
     "сургуте": ("Surgut", "Сургуте"), "сургут": ("Surgut", "Сургуте"),
     "ханты": ("Khanty-Mansiysk", "Ханты-Мансийске"),
+    "кургане": ("Kurgan", "Кургане"), "курган": ("Kurgan", "Кургане"),
+    "кургану": ("Kurgan", "Кургане"), "курганом": ("Kurgan", "Кургане"),
 }
+
+# FIX 225 (3.05): слова после "в", которые НЕ города. Иначе "погода в выходные" / "погода в январе"
+# парсер принимал бы за город ("Выходные", "Январе") и бот отвечал бы "Не нашёл города".
+NON_CITY_WORDS = {
+    # время
+    "выходные", "будни", "сегодня", "завтра", "послезавтра", "утром", "днём", "вечером", "ночью",
+    "неделе", "неделю", "месяце", "месяц", "году", "год",
+    "январе", "феврале", "марте", "апреле", "мае", "июне", "июле", "августе",
+    "сентябре", "октябре", "ноябре", "декабре",
+    "январь", "февраль", "март", "апрель", "июнь", "июль", "август",
+    "сентябрь", "октябрь", "ноябрь", "декабрь",
+    "понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье",
+    "понедельника", "вторника", "среды", "четверга", "пятницы", "субботы", "воскресенья",
+    # не город, а место/контекст
+    "городе", "селе", "деревне", "доме", "офисе", "отпуске", "дороге", "пути",
+    "школе", "университете", "работе", "магазине", "парке", "лесу", "поле",
+    "море", "океане", "горах", "пустыне", "чате", "телеге", "сети", "интернете",
+}
+
+# FIX 225 (3.05): ответы на вопрос "В каком городе?", которые НЕ город - снимаем ожидание, уходим мозгу.
+PENDING_DENY = {
+    "не знаю", "не помню", "забудь", "отмена", "никакой", "ладно", "потом",
+    "неважно", "не важно", "не скажу", "не надо", "хз", "фиг знает",
+    "не спрашивай", "передумал", "передумала", "не хочу", "забей", "забейте",
+}
+
+def clean_city_answer(text):
+    """FIX 225: ответ на вопрос про город как есть: 'Курган', 'в Кургане' -> 'кургане'."""
+    t = (text or "").strip().strip(".,!?").strip()
+    t = re.sub(r"^(в|во)\s+", "", t.lower()).strip()
+    return t or None
+
+# FIX 226 (3.06): общие слова-места: "в деревне Петровка" -> имя "Петровка", а не "деревне".
+GENERIC_PLACE_WORDS = {
+    "деревне", "деревня", "деревеньке", "селе", "село", "поселке", "посёлке", "поселок", "посёлок",
+    "хуторе", "хутор", "городе", "город", "области", "область", "крае", "край",
+    "стране", "страна", "республике", "республика", "районе", "район", "округе", "округ",
+    "станице", "станица", "ауле", "аул", "слободе", "слобода", "погосте", "погост",
+    "местечке", "местечко", "поселении", "поселение",
+}
+GENERIC_TO_NOMINATIVE = {
+    "деревне": "деревня", "селе": "село", "поселке": "посёлок", "посёлке": "посёлок",
+    "хуторе": "хутор", "городе": "город", "области": "область", "крае": "край",
+    "стране": "страна", "республике": "республика", "районе": "район", "округе": "округ",
+    "станице": "станица", "ауле": "аул", "слободе": "слобода", "погосте": "погост",
+    "местечке": "местечко", "поселении": "поселение",
+}
+
+def title_place(name):
+    """FIX 226: 'нижнем новгороде' -> 'Нижнем Новгороде', 'ростове-на-дону' -> 'Ростове-на-Дону', 'свердловской области' -> 'Свердловской области'."""
+    words = (name or "").split()
+    out = []
+    for wi, w in enumerate(words):
+        if w.lower() in GENERIC_PLACE_WORDS and len(words) > 1:
+            out.append(w.lower())
+            continue
+        segs = []
+        for si, seg in enumerate(w.split("-")):
+            if seg.lower() in ("на", "в", "из", "от", "до", "за", "о", "у", "с", "к", "по", "над", "под", "при") and not (wi == 0 and si == 0):
+                segs.append(seg.lower())
+            else:
+                segs.append(seg[:1].upper() + seg[1:])
+        out.append("-".join(segs))
+    return " ".join(out)
+
+def display_place(name):
+    """FIX 226: имя для ответа: без общих слов ('деревня Петровка' -> 'Петровка'), каждое слово с заглавной."""
+    toks = (name or "").lower().split()
+    while toks and toks[0] in GENERIC_PLACE_WORDS:
+        toks.pop(0)
+    return title_place(" ".join(toks))
+
+def find_known_city(text):
+    """FIX 226: город из CITY_MAP - по ЦЕЛЫМ словам, а не подстрокой! Было: 'омск' находился в 'Томске' -> Томск давал Омск."""
+    for tok in re.findall(r"[а-яёa-z]+", (text or "").lower()):
+        if tok in CITY_MAP:
+            return CITY_MAP[tok]
+    return None
+
+def extract_place_candidate(text):
+    """FIX 226: место после 'в/во': 'в деревне Петровка' -> 'петровка', 'в Свердловской области' -> 'свердловской области',
+    'в Нижнем Новгороде' -> 'нижнем новгороде', 'в Ростове-на-Дону' -> 'ростове-на-дону'. None - нет кандидата или не место."""
+    low = (text or "").lower()
+    for m in re.finditer(r"\bв(?:о)?\s+((?:[а-яёa-z\-]+\s+){0,4}[а-яёa-z\-]+)", low):
+        toks = [t.strip("-").strip("?!.,") for t in m.group(1).split()]
+        while toks and toks[0] in GENERIC_PLACE_WORDS:
+            toks.pop(0)
+        if not toks:
+            continue
+        if toks[0] in NON_CITY_WORDS or toks[0] in CITY_MAP:
+            continue
+        name = " ".join(toks[:3])
+        if len(name) >= 3:
+            return name
+    return None
+
+# Совместимость: старое имя.
+extract_unknown_city = extract_place_candidate
+
+# FIX 226: страны в предложном/именительном падеже -> английское имя для геокодинга ("в России" -> Russia).
+COUNTRY_MAP = {
+    "россии": "Russia", "россия": "Russia", "казахстане": "Kazakhstan", "казахстан": "Kazakhstan",
+    "беларуси": "Belarus", "беларусь": "Belarus", "белоруссии": "Belarus", "белоруссия": "Belarus",
+    "украине": "Ukraine", "украина": "Ukraine", "грузии": "Georgia", "грузия": "Georgia",
+    "армении": "Armenia", "армения": "Armenia", "азербайджане": "Azerbaijan", "азербайджан": "Azerbaijan",
+    "узбекистане": "Uzbekistan", "узбекистан": "Uzbekistan", "киргизии": "Kyrgyzstan", "киргизия": "Kyrgyzstan",
+    "кыргызстане": "Kyrgyzstan", "кыргызстан": "Kyrgyzstan", "таджикистане": "Tajikistan", "таджикистан": "Tajikistan",
+    "туркменистане": "Turkmenistan", "туркменистан": "Turkmenistan", "туркмении": "Turkmenistan", "туркмения": "Turkmenistan",
+    "молдове": "Moldova", "молдова": "Moldova", "молдавии": "Moldova", "молдавия": "Moldova",
+    "латвии": "Latvia", "латвия": "Latvia", "литве": "Lithuania", "литва": "Lithuania",
+    "эстонии": "Estonia", "эстония": "Estonia", "польше": "Poland", "польша": "Poland",
+    "германии": "Germany", "германия": "Germany", "франции": "France", "франция": "France",
+    "италии": "Italy", "италия": "Italy", "испании": "Spain", "испания": "Spain",
+    "турции": "Turkey", "турция": "Turkey", "египте": "Egypt", "египет": "Egypt",
+    "таиланде": "Thailand", "таиланд": "Thailand", "китае": "China", "китай": "China",
+    "японии": "Japan", "япония": "Japan", "корее": "South Korea", "корея": "South Korea",
+    "индии": "India", "индия": "India", "сша": "United States", "америке": "United States", "америка": "United States",
+    "канаде": "Canada", "канада": "Canada", "бразилии": "Brazil", "бразилия": "Brazil",
+    "австралии": "Australia", "австралия": "Australia", "израиле": "Israel", "израиль": "Israel",
+    "оаэ": "United Arab Emirates", "эмиратах": "United Arab Emirates",
+    "великобритании": "United Kingdom", "великобритания": "United Kingdom", "англии": "United Kingdom", "англия": "United Kingdom",
+    "греции": "Greece", "греция": "Greece", "чехии": "Czechia", "чехия": "Czechia",
+    "финляндии": "Finland", "финляндия": "Finland", "швеции": "Sweden", "швеция": "Sweden",
+    "норвегии": "Norway", "норвегия": "Norway", "дании": "Denmark", "дания": "Denmark",
+    "нидерландах": "Netherlands", "нидерланды": "Netherlands", "голландии": "Netherlands", "голландия": "Netherlands",
+    "бельгии": "Belgium", "бельгия": "Belgium", "австрии": "Austria", "австрия": "Austria",
+    "швейцарии": "Switzerland", "швейцария": "Switzerland", "португалии": "Portugal", "португалия": "Portugal",
+    "ирландии": "Ireland", "ирландия": "Ireland", "исландии": "Iceland", "исландия": "Iceland",
+    "монголии": "Mongolia", "монголия": "Mongolia", "вьетнаме": "Vietnam", "вьетнам": "Vietnam",
+    "иране": "Iran", "иран": "Iran", "ираке": "Iraq", "ирак": "Iraq", "сирии": "Syria", "сирия": "Syria",
+    "мексике": "Mexico", "мексика": "Mexico", "аргентине": "Argentina", "аргентина": "Argentina",
+    "чили": "Chile", "перу": "Peru", "новой зеландии": "New Zealand", "новая зеландия": "New Zealand",
+    "саудовской аравии": "Saudi Arabia", "саудовская аравия": "Saudi Arabia",
+    "катаре": "Qatar", "катар": "Qatar", "кувейте": "Kuwait", "кувейт": "Kuwait",
+    "омане": "Oman", "оман": "Oman", "йемене": "Yemen", "йемен": "Yemen",
+    "эфиопии": "Ethiopia", "эфиопия": "Ethiopia", "кении": "Kenya", "кения": "Kenya", "юар": "South Africa",
+}
+
+def _normalize_place_word(w):
+    """FIX 226: предложный падеж -> именительный: 'новгороде'->'новгород', 'свердловской'->'свердловская', 'краснодарском'->'краснодарский'."""
+    if w in GENERIC_TO_NOMINATIVE:
+        return GENERIC_TO_NOMINATIVE[w]
+    out = []
+    for p in w.split("-"):
+        if p in GENERIC_TO_NOMINATIVE:
+            out.append(GENERIC_TO_NOMINATIVE[p])
+        elif len(p) > 3 and p.endswith("ой"):
+            out.append(p[:-2] + "ая")
+        elif len(p) > 3 and p.endswith("ском"):
+            out.append(p[:-2] + "ий")
+        elif len(p) > 3 and p.endswith("цком"):
+            out.append(p[:-3] + "кий")
+        elif len(p) > 3 and p.endswith("ем"):
+            out.append(p[:-2] + "ий")
+        elif len(p) > 3 and p.endswith("ом"):
+            out.append(p[:-2])
+        elif len(p) > 3 and p.endswith("е"):
+            out.append(p[:-1])
+        elif len(p) > 3 and p.endswith("у"):
+            out.append(p[:-1])
+        elif len(p) > 3 and p.endswith("ю"):
+            out.append(p[:-1])
+        elif len(p) > 3 and p.endswith("и") and p not in ("сочи", "тбилиси"):
+            out.append(p[:-1] + "ь")
+        else:
+            out.append(p)
+    return "-".join(out)
+
+def _place_query_variants(name):
+    """FIX 226: варианты запроса для геокодинга: страна по карте, без общих слов, как есть, в именительном падеже."""
+    low = (name or "").lower().strip()
+    variants = []
+    if low in COUNTRY_MAP:
+        variants.append(COUNTRY_MAP[low])
+    toks = low.split()
+    dropped = list(toks)
+    while dropped and dropped[0] in GENERIC_PLACE_WORDS:
+        dropped.pop(0)
+    dropped_name = " ".join(dropped)
+    if dropped_name and dropped_name != low:
+        variants.append(dropped_name)
+    variants.append(name)
+    norm = " ".join(_normalize_place_word(t) for t in toks)
+    if norm.lower() != low and norm not in variants:
+        variants.append(norm)
+    if dropped_name:
+        norm2 = " ".join(_normalize_place_word(t) for t in dropped)
+        if norm2 not in variants:
+            variants.append(norm2)
+    return variants
+
+async def geocode_city(name):
+    """FIX 226: координаты по названию через Open-Meteo. Пробуем варианты, пока не найдём. None - место не найдено."""
+    for q in _place_query_variants(name):
+        try:
+            async with aiohttp.ClientSession(headers={"User-Agent": "EfkaBot/1.0"}) as s:
+                async with s.get(f"https://geocoding-api.open-meteo.com/v1/search?name={q}&count=1&language=ru&format=json", timeout=10) as r:
+                    geo = await r.json()
+            if geo.get("results"):
+                return geo["results"][0]["latitude"], geo["results"][0]["longitude"]
+        except Exception:
+            continue
+    return None
 
 def parse_city_from_text(text):
     # "Какая погода сейчас в Тюмени?" -> ("Tyumen", "Тюмени")
     # "Погода в Москве" -> ("Moscow", "Москве")
     low = (text or "").lower()
-    for key, val in CITY_MAP.items():
-        if key in low:
-            return val
-    # "в <Город>" - любое слово после "в"
-    m = re.search(r"\bв\s+([а-яёa-z-]+)", low)
-    if m:
-        w = m.group(1).strip("?!.,")
-        # Не города: "в 12:45", "в чате" и т.д. - пропускаем
-        if w not in ["12", "6", "5", "чате", "телеге", "москве"]:
-            # Пробуем как есть - wttr.in понимает и русские названия!
-            return (w, w.capitalize())
+    _known = find_known_city(low)
+    if _known:
+        return _known
+    # "в <Место>" - любое место: город, село, деревня, хутор, область, край, страна (FIX 226)
+    _cand = extract_place_candidate(low)
+    if _cand:
+        return (_cand, title_place(_cand))
     return ("Tyumen", "Тюмени")  # default = Tyumen, not Moscow
 
 WEATHER_RU = {
@@ -94,20 +295,16 @@ async def get_forecast(city_en, city_ru, days):
         days = max(1, min(int(days), 30))
         _requested = days
         days = max(1, min(days, 16))
-        _COORDS = {"Tyumen": (57.15, 65.54), "Moscow": (55.75, 37.61), "Saint Petersburg": (59.93, 30.33), "Novosibirsk": (55.00, 82.95), "Yekaterinburg": (56.83, 60.60), "Kazan": (55.78, 49.12), "Sochi": (43.58, 39.72), "Krasnodar": (45.03, 38.97), "Omsk": (54.98, 73.36), "Chelyabinsk": (55.16, 61.40), "Samara": (53.19, 50.15), "Ufa": (54.73, 55.95), "Krasnoyarsk": (56.01, 92.86), "Perm": (58.01, 56.29), "Voronezh": (51.67, 39.18), "Volgograd": (48.70, 44.51), "Surgut": (61.25, 73.39), "Khanty-Mansiysk": (61.00, 69.00)}
+        _COORDS = {"Tyumen": (57.15, 65.54), "Moscow": (55.75, 37.61), "Saint Petersburg": (59.93, 30.33), "Novosibirsk": (55.00, 82.95), "Yekaterinburg": (56.83, 60.60), "Kazan": (55.78, 49.12), "Sochi": (43.58, 39.72), "Krasnodar": (45.03, 38.97), "Omsk": (54.98, 73.36), "Chelyabinsk": (55.16, 61.40), "Samara": (53.19, 50.15), "Ufa": (54.73, 55.95), "Krasnoyarsk": (56.01, 92.86), "Perm": (58.01, 56.29), "Voronezh": (51.67, 39.18), "Volgograd": (48.70, 44.51), "Surgut": (61.25, 73.39), "Khanty-Mansiysk": (61.00, 69.00), "Kurgan": (55.45, 65.33)}
         _latlon = _COORDS.get(str(city_en))
         async with aiohttp.ClientSession(headers={"User-Agent": "EfkaBot/1.0"}) as s:
             lat = lon = None
             if _latlon:
                 lat, lon = _latlon
             else:
-                try:
-                    async with s.get(f"https://geocoding-api.open-meteo.com/v1/search?name={city_en}&count=1&language=ru&format=json", timeout=10) as r:
-                        geo = await r.json()
-                    if geo.get("results"):
-                        lat, lon = geo["results"][0]["latitude"], geo["results"][0]["longitude"]
-                except Exception:
-                    lat = lon = None
+                # FIX 225: геокодинг - в одной функции geocode_city, а не копипастой.
+                _g = await geocode_city(city_en)
+                lat, lon = _g if _g else (None, None)
             if lat is None:
                 return f"Не нашла город {city_ru} для прогноза! Напиши другой город!"
             url = (f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
@@ -271,7 +468,7 @@ async def get_weather(city="Tyumen"):
                         if _v[0].lower() == str(city).lower():
                             _disp = _v[1]; break
                     else:
-                        _disp = str(city).capitalize()
+                        _disp = display_place(str(city))
                     return f"Погода в {_disp}: {translate_weather(txt2.strip())}\n\nОдевайся по погоде!"
 
                 cur = data.get("current_condition", [{}])[0]
@@ -300,7 +497,7 @@ async def get_weather(city="Tyumen"):
                     if _v2[0].lower() == str(city).lower():
                         _disp2 = _v2[1]; break
                 else:
-                    _disp2 = str(city).capitalize()
+                    _disp2 = display_place(str(city))
                 return f"Погода в {_disp2}: {temp}°C (ощущается {feels}°C)\n{desc}\nВлажность: {hum}% | Ветер: {wind} км/ч\n\n{wear}"
     except Exception as e:
         return f"Не смогла узнать погоду... ({e}) Попробуй позже!"
