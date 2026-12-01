@@ -1,7 +1,7 @@
-# Efka 3.02 - личный бот-ассистент Кирилла.
-# FIX 222: погода вынесена в efka/weather.py. История правок - в коммитах GitHub.
+# Efka 3.03 - личный бот-ассистент Кирилла.
+# FIX 223: "погода на N дней" без города - спрашиваем город. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.02"
+EFKA_VERSION = "3.03"
 LAST_BRAIN_ERROR = {}  # FIX 120: причина падения мозга, чтобы тест показывал её, а не просто "не ответил"
 import os
 import re
@@ -17,7 +17,7 @@ from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
 from aiogram.filters import Command
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 load_dotenv()
-print("Efka 3.02 starting...", flush=True)
+print("Efka 3.03 starting...", flush=True)
 with open("config.json", "r", encoding="utf-8") as f:
     CONFIG = json.load(f)
 with open("prompt.txt", "r", encoding="utf-8") as f:
@@ -4017,6 +4017,14 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
         _has_days88 = bool(_m_days88) or "на неделю" in _lw88 or "на месяц" in _lw88 or "на семь дней" in _lw88 or "на 7 дней" in _lw88 or "на 10 дней" in _lw88 or "на 30 дней" in _lw88
         _is_bare_city88 = _lw88 in list(CITY_MAP.keys())
         _is_tomorrow88 = ("завтра" in _lw88 or "на завтра" in _lw88)
+        # FIX 223 (3.03): ответ на вопрос про город - сразу прогноз, а не текущая погода.
+        # Было: "Москва" одним словом попадало в ветку ниже и отдавало ТЕКУЩУЮ погоду, PENDING не срабатывал.
+        _has_city_in_text88 = any(k in _lw88 for k in CITY_MAP.keys())
+        if user_id in FORECAST_PENDING and _has_city_in_text88:
+            _d88 = FORECAST_PENDING.pop(user_id)
+            _ce88, _cr88 = parse_city_from_text(user_text)
+            FORECAST_LAST_CITY[user_id] = (_ce88, _cr88)
+            return await get_forecast(_ce88, _cr88, _d88)
         if not _skip_weather89 and (_has_weather_word or _has_days88 or _is_bare_city88 or (_is_tomorrow88 and _has_weather_word)):
             _days88 = 7
             if _m_days88: _days88 = int(_m_days88.group(1))
@@ -4025,8 +4033,14 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
             elif "10" in _lw88: _days88 = 10
             _days88 = max(1, min(_days88, 30))
             _ce88, _cr88 = parse_city_from_text(user_text)
-            # 'Подскажи погоду' без города -> Тюмень по умолчанию (не спрашиваем город, не отдаём мозгу!)
+            # FIX 223 (3.03): прогноз на N дней без города - СПРАШИВАЕМ город, а не молча даём Тюмень.
+            # Было: "погода на 10 дней" без города -> прогноз по Тюмени, вопрос не задавался,
+            # а FORECAST_PENDING вообще нигде не ставился - механизм "спросить город" был мёртвым.
+            # "Погода" / "какая погода" без дней - как раньше: Тюмень по умолчанию, без вопроса.
             if not any(k in _lw88 for k in CITY_MAP.keys()):
+                if (_has_days88 or "прогноз" in _lw88) and user_id not in FORECAST_LAST_CITY:
+                    FORECAST_PENDING[user_id] = _days88
+                    return "На какой город дать прогноз? Напиши город - например, Москва 🌍"
                 if user_id in FORECAST_LAST_CITY:
                     _ce88, _cr88 = FORECAST_LAST_CITY[user_id]
                 else:
@@ -4047,12 +4061,6 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
             _mm88 = re.search(r"(-?\d+)", _w88 or "")
             _adv88 = clothing_advice(_mm88.group(1)) if _mm88 else ""
             return f"Смотри! 🌤\n\n{_w88}\n\n{_adv88}"
-        # 'Тюмень' как ответ на вопрос про город, если вдруг был PENDING — тоже сюда: текущий прогноз на дни из PENDING
-        if user_id in FORECAST_PENDING and _is_bare_city88:
-            _d88 = FORECAST_PENDING.pop(user_id)
-            _ce88, _cr88 = parse_city_from_text(user_text)
-            FORECAST_LAST_CITY[user_id] = (_ce88, _cr88)
-            return await get_forecast(_ce88, _cr88, _d88)
     except Exception as _e88:
         # Если топ-обработчик упал — не молчим, а честно говорим, чтобы не уходило в выдумки мозга
         pass
@@ -4082,19 +4090,13 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
                 _ce0, _cr0 = FORECAST_LAST_CITY[user_id]
                 _f0 = await get_forecast(_ce0, _cr0, _days)
                 return _f0
-            FORECAST_LAST_CITY[user_id] = ("Tyumen", "Тюмени")
-            _f0b = await get_forecast("Tyumen", "Тюмени", _days)
-            return _f0b
+            # FIX 223 (3.03): "на 10 дней" без города и без прошлого города - спрашиваем, а не даём Тюмень.
+            FORECAST_PENDING[user_id] = _days
+            return "На какой город дать прогноз? Напиши город - например, Москва 🌍"
         _ce2, _cr2 = parse_city_from_text(user_text)
         FORECAST_LAST_CITY[user_id] = (_ce2, _cr2)
         _f2 = await get_forecast(_ce2, _cr2, _days)
         return _f2
-    if not _skip_weather89 and user_id in FORECAST_PENDING and _low2.strip() in list(CITY_MAP.keys()):
-        _d3 = FORECAST_PENDING.pop(user_id)
-        _ce3, _cr3 = parse_city_from_text(user_text)
-        FORECAST_LAST_CITY[user_id] = (_ce3, _cr3)
-        _f3 = await get_forecast(_ce3, _cr3, _d3)
-        return _f3
     if not _skip_weather89 and ("какая погода" in _low2 or "что надеть" in _low2 or "погода" in _low2):
         _city_en, _city_ru = parse_city_from_text(user_text)
         FORECAST_LAST_CITY[user_id] = (_city_en, _city_ru)
