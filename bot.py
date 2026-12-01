@@ -1,7 +1,7 @@
-# Efka 3.03 - личный бот-ассистент Кирилла.
-# FIX 223: "погода на N дней" без города - спрашиваем город. История правок - в коммитах GitHub.
+# Efka 3.06 - личный бот-ассистент Кирилла.
+# FIX 226: погода в ЛЮБОМ месте: город, село, деревня, хутор, область, край, страна. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.03"
+EFKA_VERSION = "3.06"
 LAST_BRAIN_ERROR = {}  # FIX 120: причина падения мозга, чтобы тест показывал её, а не просто "не ответил"
 import os
 import re
@@ -17,7 +17,7 @@ from aiogram import Bot, Dispatcher, types, F, BaseMiddleware
 from aiogram.filters import Command
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 load_dotenv()
-print("Efka 3.03 starting...", flush=True)
+print("Efka 3.06 starting...", flush=True)
 with open("config.json", "r", encoding="utf-8") as f:
     CONFIG = json.load(f)
 with open("prompt.txt", "r", encoding="utf-8") as f:
@@ -937,6 +937,7 @@ from efka.weather import (
     FORECAST_PENDING, FORECAST_LAST_CITY, WMO_RU, RU_MONTHS,
     RU_WEEKDAYS, RU_WEEKDAYS_SHORT, WMO_EMOJI,
     get_forecast, get_weather,
+    NON_CITY_WORDS, PENDING_DENY, clean_city_answer, extract_place_candidate, find_known_city, geocode_city, display_place,
 )  # FIX 222 (3.02): погода - отдельный блок. Места вызовов не менялись: имена те же, словарь FORECAST_PENDING - тот же объект.
 
 def save_idea(user_id, idea_text):
@@ -4015,17 +4016,48 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
         _has_weather_word = ("погод" in _lw88 or "прогноз" in _lw88)
         _m_days88 = re.search(r"(\d+)\s*дн", _lw88)
         _has_days88 = bool(_m_days88) or "на неделю" in _lw88 or "на месяц" in _lw88 or "на семь дней" in _lw88 or "на 7 дней" in _lw88 or "на 10 дней" in _lw88 or "на 30 дней" in _lw88
-        _is_bare_city88 = _lw88 in list(CITY_MAP.keys())
         _is_tomorrow88 = ("завтра" in _lw88 or "на завтра" in _lw88)
-        # FIX 223 (3.03): ответ на вопрос про город - сразу прогноз, а не текущая погода.
-        # Было: "Москва" одним словом попадало в ветку ниже и отдавало ТЕКУЩУЮ погоду, PENDING не срабатывал.
-        _has_city_in_text88 = any(k in _lw88 for k in CITY_MAP.keys())
-        if user_id in FORECAST_PENDING and _has_city_in_text88:
-            _d88 = FORECAST_PENDING.pop(user_id)
-            _ce88, _cr88 = parse_city_from_text(user_text)
-            FORECAST_LAST_CITY[user_id] = (_ce88, _cr88)
-            return await get_forecast(_ce88, _cr88, _d88)
-        if not _skip_weather89 and (_has_weather_word or _has_days88 or _is_bare_city88 or (_is_tomorrow88 and _has_weather_word)):
+        # FIX 225 (3.05): ответ на вопрос про город - по режиму, который запомнили в PENDING.
+        # PENDING: 0 - текущая погода, N - прогноз на N дней, "tomorrow" - погода на завтра.
+        # Город может быть НЕ из CITY_MAP ("Курган"): сначала разбираем его, потом один общий ответ по режиму.
+        # One-shot: ждали город, а пришло сообщение без города - снимаем ожидание, дальше обычная обработка.
+        _has_city_in_text88 = find_known_city(user_text) is not None
+        if user_id in FORECAST_PENDING:
+            _pend_city225 = None
+            if _has_city_in_text88:
+                _pend_city225 = parse_city_from_text(user_text)
+            else:
+                # Голый ответ-город: "Курган", "в Кургане", "погода в Кургане" - проверяем геокодингом.
+                _ans225 = extract_place_candidate(user_text) or clean_city_answer(user_text)
+                if _ans225 and _ans225 not in PENDING_DENY and _ans225 not in NON_CITY_WORDS and len(_ans225.split()) <= 3:
+                    if await geocode_city(_ans225):
+                        _pend_city225 = (_ans225, display_place(_ans225))
+                    else:
+                        # Честно: такого города не знаем. PENDING оставляем - можно попробовать ещё раз.
+                        return f"Не нашёл города «{display_place(_ans225)}». Проверь написание - например: Москва 🌍"
+                else:
+                    FORECAST_PENDING.pop(user_id)
+            if _pend_city225 is not None:
+                _d88 = FORECAST_PENDING.pop(user_id)
+                _ce88, _cr88 = _pend_city225
+                FORECAST_LAST_CITY[user_id] = (_ce88, _cr88)
+                if _d88 == 0:
+                    _w88 = await get_weather(_ce88)
+                    _mm88 = re.search(r"(-?\d+)", _w88 or "")
+                    _adv88 = clothing_advice(_mm88.group(1)) if _mm88 else ""
+                    return f"Смотри! 🌤\n\n{_w88}\n\n{_adv88}"
+                if _d88 == "tomorrow":
+                    _f88 = await get_forecast(_ce88, _cr88, 2)
+                    # FIX 224: завтра - ПОСЛЕДНЯЯ непустая строка прогноза, а не [2] (там пустая строка).
+                    _lines88 = [x for x in _f88.split("\n") if x.strip()]
+                    if len(_lines88) >= 2:
+                        return f"🌤 Погода в {_cr88} завтра:\n\n{_lines88[-1]}"
+                    return _f88
+                return await get_forecast(_ce88, _cr88, _d88)
+        # FIX 224 (3.04): голый город ("Москва") - НЕ погода. Было: "Москва" одним словом -> погода в Москве.
+        # Стало: без PENDING голый город уходит мозгу (может, человек просто сказал, что едет в Москву).
+        # С PENDING голый город ловится потребителем выше - это ответ на вопрос "В каком городе?".
+        if not _skip_weather89 and (_has_weather_word or _has_days88 or (_is_tomorrow88 and _has_weather_word)):
             _days88 = 7
             if _m_days88: _days88 = int(_m_days88.group(1))
             elif "месяц" in _lw88 or "30" in _lw88: _days88 = 30
@@ -4033,25 +4065,34 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
             elif "10" in _lw88: _days88 = 10
             _days88 = max(1, min(_days88, 30))
             _ce88, _cr88 = parse_city_from_text(user_text)
-            # FIX 223 (3.03): прогноз на N дней без города - СПРАШИВАЕМ город, а не молча даём Тюмень.
-            # Было: "погода на 10 дней" без города -> прогноз по Тюмени, вопрос не задавался,
-            # а FORECAST_PENDING вообще нигде не ставился - механизм "спросить город" был мёртвым.
-            # "Погода" / "какая погода" без дней - как раньше: Тюмень по умолчанию, без вопроса.
-            if not any(k in _lw88 for k in CITY_MAP.keys()):
-                if (_has_days88 or "прогноз" in _lw88) and user_id not in FORECAST_LAST_CITY:
-                    FORECAST_PENDING[user_id] = _days88
-                    return "На какой город дать прогноз? Напиши город - например, Москва 🌍"
-                if user_id in FORECAST_LAST_CITY:
-                    _ce88, _cr88 = FORECAST_LAST_CITY[user_id]
+            # FIX 225 (3.05): parse уже нашёл "в <Город>" - НЕ выбрасываем его!
+            # Было: результат parse перезаписывался прошлым городом -> "погода в Кургане" давала Тюмень.
+            # Стало: назван явно город, пусть и не из карты, - проверяем геокодингом и берём его.
+            # "Погода" без города - спрашиваем город (FIX 224). Прошлый город - берём без вопроса.
+            if find_known_city(user_text) is None:
+                if _ce88 != "Tyumen":
+                    if not await geocode_city(_ce88):
+                        return f"Не нашёл города «{_cr88}». Проверь написание - например: Москва 🌍"
+                elif user_id not in FORECAST_LAST_CITY:
+                    if _is_tomorrow88 and not _has_days88:
+                        FORECAST_PENDING[user_id] = "tomorrow"
+                    elif _has_days88 or "прогноз" in _lw88:
+                        FORECAST_PENDING[user_id] = _days88
+                    else:
+                        FORECAST_PENDING[user_id] = 0
+                    return "В каком городе? Напиши город - например, Москва 🌍"
                 else:
-                    _ce88, _cr88 = ("Tyumen", "Тюмени")
+                    # FIX 225: это присвоение - ТОЛЬКО ветка else! Было: выполнялось и для parse-города,
+                    # при пустом LAST_CITY давало KeyError, который молча глотал except - и падали во 2-ю ветку.
+                    _ce88, _cr88 = FORECAST_LAST_CITY[user_id]
             FORECAST_LAST_CITY[user_id] = (_ce88, _cr88)
             # 'Погода на завтра / завтра' -> только завтрашний день из прогноза на 2 дня
             if _is_tomorrow88 and not _has_days88:
                 _f88 = await get_forecast(_ce88, _cr88, 2)
-                _lines88 = _f88.split("\n")
-                if len(_lines88) >= 3:
-                    return f"🌤 Погода в {_cr88} завтра:\n\n{_lines88[2]}"
+                # FIX 224: завтра - ПОСЛЕДНЯЯ непустая строка прогноза, а не [2] (там пустая строка).
+                _lines88 = [x for x in _f88.split("\n") if x.strip()]
+                if len(_lines88) >= 2:
+                    return f"🌤 Погода в {_cr88} завтра:\n\n{_lines88[-1]}"
                 return _f88
             # 'А на 10 дней' / 'погода на 10 дней' -> список со смайлами
             if _has_days88 or "прогноз" in _lw88:
@@ -4084,7 +4125,7 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
         elif "10" in _low2: _days = 10
         _days = max(1, min(_days, 30))
         # Город в том же сообщении? "погоду на 10 дней в Тюмени"
-        _has_city = any(k in _low2 for k in CITY_MAP.keys())
+        _has_city = find_known_city(user_text) is not None
         if not _has_city:
             if user_id in FORECAST_LAST_CITY:
                 _ce0, _cr0 = FORECAST_LAST_CITY[user_id]
