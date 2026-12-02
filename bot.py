@@ -1,7 +1,7 @@
-# Efka 3.12 - личный бот-ассистент Кирилла.
+# Efka 3.13 - личный бот-ассистент Кирилла.
 # FIX 226: погода в ЛЮБОМ месте: город, село, деревня, хутор, область, край, страна. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.12"
+EFKA_VERSION = "3.13"
 # 3.07: LAST_BRAIN_ERROR живёт в efka/brains.py, импортирован выше.
 import os
 import re
@@ -862,7 +862,7 @@ from efka.weather import (
     NON_CITY_WORDS, PENDING_DENY, clean_city_answer, extract_place_candidate, find_known_city, geocode_city, display_place,
 )  # FIX 222 (3.02): погода - отдельный блок. Места вызовов не менялись: имена те же, словарь FORECAST_PENDING - тот же объект.
 from efka.media import (  # FIX 230 (3.09): блок Медиа - музыка, видео, картинки.
-    search_yandex_music, _music_gate211, take_music_photo,
+    search_yandex_music, _music_gate211, take_music_photo, music_history_line,
     _media_status192, search_image_url, parse_image_query,
 )
 
@@ -1798,17 +1798,19 @@ def save_message(user_id, role, content):
 
 def _history_save193(user_id, answer):
     # FIX 200 (2.84): в историю - без HTML-разметки, иначе мозг видит 7 строк тегов на каждую музыкальную просьбу.
-    # Было: ответ с <a href> сохранялся как есть. Стало: блок ссылок -> "[ссылки на музыку/видео]", остальное - с чистыми тегами.
+    # Было: ответ с <a href> сохранялся как есть. Стало: блок ссылок -> натуральная фраза с названием трека, остальное - с чистыми тегами.
     # Сигнатура блока - "Слушать" (музыка), а не "Смотреть": карточки Губахи тоже содержат ссылки, их не трогаем.
     try:
         _a = answer or ""
         if "<a href" in _a and "Слушать" in _a:
-            save_message(user_id, "assistant", "[ссылки на музыку/видео]")
+            # FIX 234 (3.13): в историю - натуральная фраза с названием трека, а не плейсхолдер
+            # "[ссылки на музыку/видео]": мозг видел скобки как свой ответ и попугайничал их в чат.
+            save_message(user_id, "assistant", music_history_line(user_id))
             return
         # FIX 233 (3.12): свежий поиск музыки теперь отвечает коротким "Нашла! Наслаждайся." -
         # фото с подписью в историю не пишем, а смысл сохраняем.
         if _a.strip() == "Нашла! Наслаждайся.":
-            save_message(user_id, "assistant", "[ссылки на музыку/видео]")
+            save_message(user_id, "assistant", music_history_line(user_id))
             return
         save_message(user_id, "assistant", re.sub(r"<[^>]+>", "", _a))
     except Exception:
