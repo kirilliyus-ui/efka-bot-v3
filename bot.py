@@ -1,7 +1,7 @@
-# Efka 3.09 - личный бот-ассистент Кирилла.
+# Efka 3.12 - личный бот-ассистент Кирилла.
 # FIX 226: погода в ЛЮБОМ месте: город, село, деревня, хутор, область, край, страна. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.09"
+EFKA_VERSION = "3.12"
 # 3.07: LAST_BRAIN_ERROR живёт в efka/brains.py, импортирован выше.
 import os
 import re
@@ -862,7 +862,7 @@ from efka.weather import (
     NON_CITY_WORDS, PENDING_DENY, clean_city_answer, extract_place_candidate, find_known_city, geocode_city, display_place,
 )  # FIX 222 (3.02): погода - отдельный блок. Места вызовов не менялись: имена те же, словарь FORECAST_PENDING - тот же объект.
 from efka.media import (  # FIX 230 (3.09): блок Медиа - музыка, видео, картинки.
-    search_yandex_music, _music_gate211, music_set_ctx,
+    search_yandex_music, _music_gate211, take_music_photo,
     _media_status192, search_image_url, parse_image_query,
 )
 
@@ -1799,10 +1799,15 @@ def save_message(user_id, role, content):
 def _history_save193(user_id, answer):
     # FIX 200 (2.84): в историю - без HTML-разметки, иначе мозг видит 7 строк тегов на каждую музыкальную просьбу.
     # Было: ответ с <a href> сохранялся как есть. Стало: блок ссылок -> "[ссылки на музыку/видео]", остальное - с чистыми тегами.
-    # Сигнатура блока - "Послушать" (музыка), а не "Посмотреть": карточки Губахи тоже содержат ссылки, их не трогаем.
+    # Сигнатура блока - "Слушать" (музыка), а не "Смотреть": карточки Губахи тоже содержат ссылки, их не трогаем.
     try:
         _a = answer or ""
-        if "<a href" in _a and "Послушать" in _a:
+        if "<a href" in _a and "Слушать" in _a:
+            save_message(user_id, "assistant", "[ссылки на музыку/видео]")
+            return
+        # FIX 233 (3.12): свежий поиск музыки теперь отвечает коротким "Нашла! Наслаждайся." -
+        # фото с подписью в историю не пишем, а смысл сохраняем.
+        if _a.strip() == "Нашла! Наслаждайся.":
             save_message(user_id, "assistant", "[ссылки на музыку/видео]")
             return
         save_message(user_id, "assistant", re.sub(r"<[^>]+>", "", _a))
@@ -3284,9 +3289,7 @@ async def ask_efka(user_id, user_text=None, proactive_reason="", group_mode=Fals
         _q = (user_text or "").replace("Включи", "").replace("включи", "").replace("музыку", "").strip(" :")
         if not _q:
             return "Что включить? Напиши: Включи Короля и Шута"
-        _res_m = await search_yandex_music(_q)
-        music_set_ctx(user_id, _q, _res_m)  # FIX 230 (3.09): контекст музыки живёт в efka/media.py.
-        return _res_m
+        return await search_yandex_music(_q, user_id)  # FIX 232 (3.11): контекст + обложка - внутри поиска.
     # --- "Ты же умеешь искать в Яндекс Музыке?" - честный ответ из кода ---
     if "умеешь" in _low_t and ("музык" in _low_t or "яндекс" in _low_t):
         return "Умею 🙂 Напиши: Найди Кино - Кукушка — и я дам ссылки на Яндекс Музыку и остальные сервисы."
@@ -4528,8 +4531,25 @@ def _split_html_answer214(text, limit=4000):
 
 async def _answer_long214(message, text, parse_mode=None, disable_web_page_preview=False):
     """FIX 214 (2.94): отправка длинного ответа частями. Короткий текст - одним сообщением, как раньше."""
+    # FIX 233 (3.12): музыка - два пузыря: "Нашла! Наслаждайся." текстом, потом фото с подписью
+    # (шапка + ссылки). Подпись к фото - максимум 1024 символа: не влезла - фото с шапкой + ссылки текстом.
+    try:
+        _art233, _cap233 = take_music_photo(message.from_user.id if getattr(message, "from_user", None) else None)
+    except Exception:
+        _art233, _cap233 = None, None
     for _ch in _split_html_answer214(text or ""):
         await message.answer(_ch, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview)
+    if _art233 and _cap233:
+        try:
+            if len(_cap233) <= 1024:
+                await message.answer_photo(_art233, caption=_cap233, parse_mode="HTML")
+            else:
+                _head233, _links233 = _cap233.split("\n\n", 1)
+                await message.answer_photo(_art233, caption=_head233, parse_mode="HTML")
+                for _ch233 in _split_html_answer214(_links233):
+                    await message.answer(_ch233, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as _e233:
+            print(f"Music photo fail: {_e233}", flush=True)
 
 
 @dp.message(F.text)
