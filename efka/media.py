@@ -1,38 +1,87 @@
-# Efka 3.09: медиа - музыка, видео, картинки: гейт диалога, ссылки на 7 сервисов, пинг сервисов, поиск картинок.
+# Efka 3.12: медиа - музыка, видео, картинки: гейт диалога, ссылки на 7 сервисов, пинг сервисов, поиск картинок.
 # Зависимостей от бота нет: гейт получает состояние игр/поездок параметрами, иначе модули закольцуются.
 # FIX 230 (3.09): выпилено из bot.py - блок Медиа по плану разрезки (Путь Б).
+# FIX 231 (3.10): выдача музыки переработана - см. _music_caption211.
+# FIX 232 (3.11): шапка "Группа - Песня" + обложка альбома - см. _resolve_track211.
+# FIX 233 (3.12): один пузырь - фото с подписью (шапка + ссылки), iTunes в группе "Слушать" - см. _media_links191.
 
 import asyncio
 import re
 import aiohttp
 
 def _media_links191(query):
-    # FIX 191 (2.82): все 7 сервисов Кира - музыка и видео, ссылки-анкеры, как договорились.
-    # Было: только Яндекс Музыка + YouTube (FIX 104). Стало: + VK Музыка, Spotify, RuTube, VK Видео, Кинопоиск.
+    # FIX 191 (2.82): все 8 сервисов Кира - музыка и видео, ссылки-анкеры, как договорились.
+    # Было: только Яндекс Музыка + YouTube (FIX 104). Стало: + VK Музыка, Spotify, iTunes, RuTube, VK Видео, Кинопоиск.
     # FIX 218 (2.98): VK Музыка и VK Видео - на своих доменах music.vk.com и vkvideo.ru, а не на общем
     # поиске vk.com/search?c[section]=audio/video (не тот поиск, не те результаты).
     # & в href экранируем в &amp; - иначе Telegram не парсит HTML.
     import urllib.parse as _up191
     _q = _up191.quote((query or "").strip(), safe="")  # FIX 202 (2.84): слэш в названии ломал ссылку Spotify (запрос в пути), а quote по умолчанию оставляет /
-    _links = [
-        ("🎧 Яндекс Музыка", f"https://music.yandex.ru/search?text={_q}", "Послушать"),
-        ("🎧 VK Музыка", f"https://music.vk.com/search?q={_q}", "Послушать"),
-        ("🎧 Spotify", f"https://open.spotify.com/search/{_q}", "Послушать"),
-        ("▶ YouTube", f"https://www.youtube.com/results?search_query={_q}", "Посмотреть"),
-        ("▶ RuTube", f"https://rutube.ru/search/?query={_q}", "Посмотреть"),
-        ("▶ VK Видео", f"https://vkvideo.ru/search?q={_q}", "Посмотреть"),
-        ("🎬 Кинопоиск", f"https://www.kinopoisk.ru/index.php?kp_query={_q}", "Посмотреть"),
+    # FIX 233 (3.12): две группы - "Слушать" (4 сервиса, + iTunes) и "Смотреть" (4 сервиса),
+    # между ними пустая строка. Подпись к фото - один пузырь, а не 8 строк подряд.
+    _listen233 = [
+        ("Яндекс Музыка", f"https://music.yandex.ru/search?text={_q}", "Слушать"),
+        ("VK Музыка", f"https://music.vk.com/search?q={_q}", "Слушать"),
+        ("Spotify", f"https://open.spotify.com/search/{_q}", "Слушать"),
+        ("iTunes", f"https://music.apple.com/ru/search?term={_q}", "Слушать"),
     ]
-    _out = []
-    for _name, _url, _verb in _links:
-        _out.append(f"{_name}: <a href=\"{_url.replace(chr(38), chr(38) + 'amp;')}\">{_verb}</a>")
+    _watch233 = [
+        ("YouTube", f"https://www.youtube.com/results?search_query={_q}", "Смотреть"),
+        ("RuTube", f"https://rutube.ru/search/?query={_q}", "Смотреть"),
+        ("VK Видео", f"https://vkvideo.ru/search?q={_q}", "Смотреть"),
+        ("Кинопоиск", f"https://www.kinopoisk.ru/index.php?kp_query={_q}", "Смотреть"),
+    ]
+    _out = [f"{_n}: <a href=\"{_u.replace(chr(38), chr(38) + 'amp;')}\">{_v}</a>" for _n, _u, _v in _listen233]
+    _out += [""]
+    _out += [f"{_n}: <a href=\"{_u.replace(chr(38), chr(38) + 'amp;')}\">{_v}</a>" for _n, _u, _v in _watch233]
     # FIX 216 (2.96): голую ссылку YouTube-дубль убрали: клиент Кира анкеры отрисовывает, а дубль
-    # (анкер "Посмотреть" + голая ссылка строкой ниже) только мусорит выдачу.
-    # В историю всё равно уйдёт "[ссылки на музыку/видео]", потому что ответ содержит <a href + "Послушать".
+    # (анкер "Смотреть" + голая ссылка строкой ниже) только мусорит выдачу.
+    # В историю всё равно уйдёт "[ссылки на музыку/видео]", потому что ответ содержит <a href + "Слушать".
     return "\n".join(_out)
 
+music_links = _media_links191  # FIX 231 (3.10): публичное имя блока ссылок - бот хранит его в контексте.
 
-async def search_yandex_music(query):
+
+def _music_caption211(display, links=None):
+    # FIX 233 (3.12): подпись к фото - шапка "Группа - Песня" + ссылки. Один пузырь с фото,
+    # а не фото + отдельный текст. "Нашла! Наслаждайся." идёт отдельным пузырём ДО фото.
+    return f"{display}\n\n{links if links is not None else _media_links191(display)}"
+
+
+async def _resolve_track211(query):
+    # FIX 232 (3.11): исполнитель + обложка альбома через iTunes Search API (без ключа).
+    # Было: шапка - сырой запрос ("Comfortably Numb"), обложки нет. Стало: резолв даёт
+    # "Pink Floyd - Comfortably Numb" + artworkUrl100 -> 600x600. iTunes лёг / нет совпадения -
+    # fallback: шапка = запрос как есть, обложки нет, поиск музыки всё равно работает.
+    import urllib.parse as _up232
+    _q232 = (query or "").strip()
+    if not _q232:
+        return _q232, None
+    try:
+        _term232 = _up232.quote(_q232)
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as _s232:
+            async with _s232.get(
+                    f"https://itunes.apple.com/search?term={_term232}&media=music&entity=song&limit=1&country=RU",
+                    headers={"User-Agent": "Mozilla/5.0"}) as _r232:
+                if _r232.status != 200:
+                    return _q232, None
+                _j232 = await _r232.json()
+        _res232 = (_j232.get("results") or [None])[0]
+        if not _res232:
+            return _q232, None
+        _artist232 = (_res232.get("artistName") or "").strip()
+        _track232 = (_res232.get("trackName") or "").strip()
+        _art232 = (_res232.get("artworkUrl100") or "").strip()
+        if _art232:
+            _art232 = _art232.replace("100x100bb.jpg", "600x600bb.jpg")
+        _display232 = f"{_artist232} - {_track232}" if _artist232 and _track232 else _q232
+        return _display232, (_art232 or None)
+    except Exception as _e232:
+        print(f"Track resolve fail: {_e232}", flush=True)
+        return _q232, None
+
+
+async def search_yandex_music(query, user_id=None):
     """Поиск музыки и видео по всем 7 сервисам Кира. Без ключа, через открытый поиск."""
     q = query.strip()
     # FIX 208 (2.88): "Найди мне песню группы Кино - Кукушка" -> "Кино - Кукушка".
@@ -53,10 +102,24 @@ async def search_yandex_music(query):
                 _changed208 = True
                 break
     if not q:
-        return "Что найти? Напиши, например: Найди Кино - Кукушка"
+        return "Что ищем? Напиши название группы или песни."
     # FIX 191 (2.82): было только Яндекс Музыка + YouTube. Стало: вся семёрка - см. _media_links191.
-    # FIX 99/104: коротко, ссылки спрятаны в слова "Послушать" / "Посмотреть" (HTML-анкеры).
-    return _media_links191(q)
+    # FIX 99/104: коротко, ссылки спрятаны в слова "Слушать" / "Смотреть" (HTML-анкеры).
+    # FIX 231 (3.10): полный текст с подписью "Нашла! Наслаждайся." + название запроса.
+    # FIX 232 (3.11): шапка - "Группа - Песня" + обложка; контекст (трек/ссылки/обложка) пишет поиск,
+    # а не гейт и не ветка "Включи" - одно место, один источник правды.
+    # FIX 233 (3.12): обложка есть - ответ "Нашла! Наслаждайся.", а шапка + ссылки уйдут подписью к фото.
+    # Обложки нет - всё в одном текстовом пузыре, как раньше.
+    _display233, _art233 = await _resolve_track211(q)
+    _links233 = _media_links191(q)
+    _caption233 = _music_caption211(_display233, _links233)
+    if user_id is not None:
+        import time as _time233
+        _MUSIC_CTX211[user_id] = {"query": q, "track": _display233, "links": _links233,
+                                   "art": _art233, "caption": _caption233, "ts": _time233.time()}
+    if _art233:
+        return "Нашла! Наслаждайся."
+    return f"Нашла! Наслаждайся.\n\n{_caption233}"
 
 
 # FIX 211 (2.91): музыка - контекст диалога. Было: ветка срабатывала только на "Включи/Найди песню..."
@@ -150,7 +213,7 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
         if (game_state is not None and user_id in game_state) or (trip_pending is not None and user_id in trip_pending):
             return None
         if _ctx.get("links"):
-            return "Вот 🙂\n" + _ctx["links"]
+            return "Вот 🙂\n" + (_ctx.get("track") or _ctx.get("query") or "") + "\n" + _ctx["links"]
         _MUSIC_PENDING217[user_id] = _time211.time()
         return "Первую из чего? Напиши: Найди Pink Floyd - Comfortably Numb 🙂"
     # FIX 217 (2.97): ждём название после вопроса "Какую песню найти?".
@@ -174,10 +237,8 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
             _q217 = _music_clean211(user_text)
             if not _q217:
                 return "Какую песню найти? Напиши название или исполнителя, например: Найди Кино - Кукушка 🙂"
-            _links217 = await search_yandex_music(_q217)
             _MUSIC_PENDING217.pop(user_id, None)
-            _MUSIC_CTX211[user_id] = {"query": _q217, "track": _q217, "links": _links217, "ts": _time211.time()}
-            return _links217
+            return await search_yandex_music(_q217, user_id)  # FIX 232 (3.11): резолв трека + обложка - внутри поиска.
     if any(w in _low for w in ("поиграем", "играть", "в города", "угадай", "камень", "ножницы")):
         return None  # "давай поиграем" - игра, а не музыка
     _strong = any(w in _low for w in ("песн", "трек", "музык", "альбом", "клип", "послушать", "включи", "поставь музыку"))
@@ -205,7 +266,7 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
             _MUSIC_PENDING217[user_id] = _time211.time()
             return "Какую песню найти? Напиши название или исполнителя, например: Найди Кино - Кукушка 🙂"
         # "Давай", "В Ютубе должна быть", "Не видно ссылки", "Скинь ещё раз ссылку" - повтор ссылок, а не мозг.
-        return "Вот, держи 🙂\n" + _ctx["links"]
+        return "Вот, держи 🙂\n" + (_ctx.get("track") or _ctx.get("query") or "") + "\n" + _ctx["links"]
     if _low.startswith("я про"):
         _q = _clean or None
         if not _q:
@@ -223,15 +284,13 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
         _q = _clean or None
         if not _q:
             if _ctx.get("links"):
-                return "Вот 🙂\n" + _ctx["links"]
+                return "Вот 🙂\n" + (_ctx.get("track") or _ctx.get("query") or "") + "\n" + _ctx["links"]
             if "популярн" in _low:
                 _MUSIC_PENDING217[user_id] = _time211.time()
                 return "Чью песню ищешь? Напиши, например: Найди Pink Floyd - Comfortably Numb 🙂"
             _MUSIC_PENDING217[user_id] = _time211.time()
-            return "Что найти? Напиши, например: Найди Кино - Кукушка"
-    _links = await search_yandex_music(_q)
-    _MUSIC_CTX211[user_id] = {"query": _q, "track": _q, "links": _links, "ts": _time211.time()}
-    return _links
+            return "Что ищем? Напиши название группы или песни."
+    return await search_yandex_music(_q, user_id)  # FIX 232 (3.11): резолв трека + обложка - внутри поиска.
 
 
 async def _media_status192(_event=None):  # FIX 204 (2.85): принимает необязательный аргумент. Было: def без аргументов, а aiogram звал её как хэндлер /status и передавал message (FIX 206) -> TypeError, и /status падал молча. Аргумент игнорируется - функции сообщение не нужно.
@@ -315,7 +374,9 @@ def parse_image_query(text):
     return _q if _q else "смешной кот"
 
 
-def music_set_ctx(user_id, query, links):
-    """Записать контекст музыки: что искали и какие ссылки дали. Вызывает бот из ветки \"Включи...\"."""
-    import time as _time230
-    _MUSIC_CTX211[user_id] = {"query": query, "track": query, "links": links, "ts": _time230.time()}
+def take_music_photo(user_id):
+    """Забрать обложку + подпись к фото из контекста музыки. Одноразово: фото шлётся один раз при свежем поиске."""
+    if not user_id:
+        return None, None
+    _ctx = _MUSIC_CTX211.get(user_id) or {}
+    return _ctx.pop("art", None), _ctx.pop("caption", None)
