@@ -1,4 +1,4 @@
-# Efka 3.19: мозги - провайдеры (Gemini/DeepSeek/Groq/Yandex), умный роутинг, статьи, статистика моделей.
+# Efka 3.20: мозги - провайдеры (Gemini/DeepSeek/Groq/Yandex), умный роутинг, статьи, статистика моделей.
 # Зависимости от бота (БД, промпт, тема, репорт ошибок) - только через brains.configure(), иначе модули закольцуются.
 
 import os
@@ -15,6 +15,8 @@ YANDEX_MODEL = os.getenv("YANDEX_MODEL", "aliceai-llm-flash")  # FIX 94: Alice F
 STABILITY = {"start_time": None, "last_backup": "никогда", "crashes": 0, "last_brain": "нет", "last_error": "нет", "logs": []}
 
 LAST_BRAIN_ERROR = {}  # FIX 120: причина падения мозга, чтобы тест показывал её, а не просто "не ответил"
+# FIX 241 (3.20): тихих выходов больше нет - нет ключа / брейкер / внешнее исключение тоже пишут причину в LAST_BRAIN_ERROR;
+# пробник принимает "ready" и показывает сам ответ, если мозг ответил не "Готов".
 # FIX 240 (3.19): /status показывает причину ("Не ответил ❌ (HTTP 401)"), а не голое "Не ответил";
 # перебор моделей - с бюджетом 15 сек (пробник живёт 20 сек, а 4 модели по 12 сек = 48 сек - пробник убивал живой мозг);
 # 401/403 - быстрый отказ: ключ битый, другие модели не помогут.
@@ -176,14 +178,16 @@ async def _gemini_list_models143():
 
 async def ask_gemini(user_id, text, history):
     if brain_blocked158("gemini"):
+        # FIX 241 (3.20): брейкер - тоже причина, а не тихий None ("нет ответа" в /status).
+        LAST_BRAIN_ERROR["Gemini"] = "заблокирован брейкером (много ошибок подряд)"
         return None
     if not GEMINI_API_KEY:
+        LAST_BRAIN_ERROR["Gemini"] = "нет ключа (GEMINI_API_KEY)"
         return None
     try:
         import aiohttp
         import time as _time240
         _t0240 = _time240.time()
-        _last_status240 = None
         contents = []
         for h in history[-20:]:
             role = "user" if h.get("role", "user") == "user" else "model"
@@ -208,7 +212,6 @@ async def ask_gemini(user_id, text, history):
                         if r.status != 200:
                             print(f"Gemini {model} failed {r.status}", flush=True)
                             LAST_BRAIN_ERROR["Gemini"] = f"HTTP {r.status}"
-                            _last_status240 = r.status
                             if r.status in (401, 403):
                                 # FIX 240 (3.19): ключ битый - другие модели не помогут, не тратим пробник.
                                 return None
@@ -239,10 +242,6 @@ async def ask_gemini(user_id, text, history):
                 LAST_BRAIN_ERROR["Gemini"] = str(e)[:80]
                 continue
         # FIX 143: все 4 имени дали 404/ошибку - не сдаёмся, а спрашиваем у Google, какие модели ключ видит,
-        # FIX 240b (3.19): ListModels-самолечение - только когда модели не найдены (404).
-        # Было: после 429 (квота) тоже шёл ListModels и перезатирал точную причину "HTTP 429" на "404 + ListModels пуст".
-        if _last_status240 != 404:
-            return None
         # и пробуем первую рабочую из РЕАЛЬНОГО списка (самолечение). Причина - в лог и в /status.
         try:
             _avail143 = await _gemini_list_models143()
@@ -273,19 +272,23 @@ async def ask_gemini(user_id, text, history):
     except Exception as e:
         _report_error181("brain", e)
         print(f"Gemini error: {e}", flush=True)
+        LAST_BRAIN_ERROR["Gemini"] = str(e)[:80]  # FIX 241 (3.20): внешнее исключение тоже пишется, а не теряется.
         return None
 
 DEEPSEEK_402_UNTIL = 0
 
 async def ask_deepseek(user_id, text, history):
     if brain_blocked158("deepseek"):
+        LAST_BRAIN_ERROR["DeepSeek"] = "заблокирован брейкером (много ошибок подряд)"  # FIX 241 (3.20)
         return None
     global DEEPSEEK_402_UNTIL
     if not DEEPSEEK_API_KEY:
+        LAST_BRAIN_ERROR["DeepSeek"] = "нет ключа (DEEPSEEK_API_KEY)"  # FIX 241 (3.20)
         return None
     # FIX 153: после 402 не дёргаем DeepSeek час - экономит время ответа (сам DeepSeek в цепочке остаётся).
     import time as _time153
     if _time153.time() < DEEPSEEK_402_UNTIL:
+        LAST_BRAIN_ERROR["DeepSeek"] = "HTTP 402 (закончился баланс, пауза 1 час)"  # FIX 241 (3.20)
         return None
     try:
         import aiohttp
@@ -317,9 +320,11 @@ async def ask_deepseek(user_id, text, history):
 
 async def ask_groq(user_id, text, history):
     if brain_blocked158("groq"):
+        LAST_BRAIN_ERROR["Groq"] = "заблокирован брейкером (много ошибок подряд)"  # FIX 241 (3.20)
         return None
     """Groq - аварийный мозг, 3 бесплатные модели по очереди!"""
     if not GROQ_API_KEY:
+        LAST_BRAIN_ERROR["Groq"] = "нет ключа (GROQ_API_KEY)"  # FIX 241 (3.20)
         return None
     try:
         import aiohttp
@@ -448,13 +453,18 @@ async def ask_smart_brain(user_id, text, hist, facts="", memories=""):
 
 async def ask_yandex(user_id, text, history):
     if brain_blocked158("yandex"):
+        LAST_BRAIN_ERROR["Yandex"] = "заблокирован брейкером (много ошибок подряд)"  # FIX 241 (3.20)
         return None
     """FIX 91: YandexGPT - 4-й мозг, последний в цепочке.
     Нужны в Render: YANDEX_API_KEY + YANDEX_FOLDER_ID.
     Без них - возвращает None, бот работает на старых мозгах.
     Модель: из YANDEX_MODEL, по умолчанию aliceai-llm-flash (Алиса).
     """
-    if not YANDEX_API_KEY or not YANDEX_FOLDER_ID:
+    if not YANDEX_API_KEY:
+        LAST_BRAIN_ERROR["Yandex"] = "нет ключа (YANDEX_API_KEY)"  # FIX 241 (3.20)
+        return None
+    if not YANDEX_FOLDER_ID:
+        LAST_BRAIN_ERROR["Yandex"] = "нет YANDEX_FOLDER_ID"  # FIX 241 (3.20)
         return None
     try:
         import aiohttp
@@ -491,6 +501,7 @@ async def ask_yandex(user_id, text, history):
         return None
     except Exception as e:
         print(f"Yandex error: {e}", flush=True)
+        LAST_BRAIN_ERROR["Yandex"] = str(e)[:80]  # FIX 241 (3.20)
         return None
 
 
