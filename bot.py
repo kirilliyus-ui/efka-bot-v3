@@ -1,7 +1,7 @@
-# Efka 3.15 - личный бот-ассистент Кирилла.
+# Efka 3.16 - личный бот-ассистент Кирилла.
 # FIX 226: погода в ЛЮБОМ месте: город, село, деревня, хутор, область, край, страна. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.15"
+EFKA_VERSION = "3.16"
 # 3.07: LAST_BRAIN_ERROR живёт в efka/brains.py, импортирован выше.
 import os
 import re
@@ -4533,12 +4533,27 @@ def _split_html_answer214(text, limit=4000):
 
 async def _answer_long214(message, text, parse_mode=None, disable_web_page_preview=False):
     """FIX 214 (2.94): отправка длинного ответа частями. Короткий текст - одним сообщением, как раньше."""
-    # FIX 233 (3.12): музыка - два пузыря: "Нашла! Наслаждайся." текстом, потом фото с подписью
-    # (шапка + ссылки). Подпись к фото - максимум 1024 символа: не влезла - фото с шапкой + ссылки текстом.
+    # FIX 237 (3.16): свежий поиск музыки - ОДИН пузырь: только фото с подписью (шапка + ссылки).
+    # Было: "Нашла! Наслаждайся." отдельным текстом + фото + ссылки текстом (до 3 пузырей), потому что
+    # подпись с кириллическими URL (1688 символов) не влезала в лимит 1024. Стало: URL на транслите
+    # (см. media _media_links191) - подпись влезает, а текст "Нашла!" при фото вообще не шлём.
     try:
         _art233, _cap233 = take_music_photo(message.from_user.id if getattr(message, "from_user", None) else None)
     except Exception:
         _art233, _cap233 = None, None
+    if _art233 and _cap233 and (text or "").strip() == "Нашла! Наслаждайся.":
+        try:
+            if len(_cap233) <= 1024:
+                await message.answer_photo(_art233, caption=_cap233, parse_mode="HTML")
+            else:
+                # Запасной путь: совсем длинное название - фото с шапкой + ссылки текстом (2 пузыря).
+                _head233, _links233 = _cap233.split("\n\n", 1)
+                await message.answer_photo(_art233, caption=_head233, parse_mode="HTML")
+                for _ch233 in _split_html_answer214(_links233):
+                    await message.answer(_ch233, parse_mode="HTML", disable_web_page_preview=True)
+        except Exception as _e233:
+            print(f"Music photo fail: {_e233}", flush=True)
+        return
     for _ch in _split_html_answer214(text or ""):
         await message.answer(_ch, parse_mode=parse_mode, disable_web_page_preview=disable_web_page_preview)
     if _art233 and _cap233:
