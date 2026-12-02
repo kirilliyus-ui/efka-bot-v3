@@ -1,7 +1,7 @@
-# Efka 3.19 - личный бот-ассистент Кирилла.
+# Efka 3.20 - личный бот-ассистент Кирилла.
 # FIX 226: погода в ЛЮБОМ месте: город, село, деревня, хутор, область, край, страна. История правок - в коммитах GitHub.
 # EFKA_VERSION: при каждом новом деплое bot.py прибавлять +0.01! 1.96 -> 1.97...
-EFKA_VERSION = "3.19"
+EFKA_VERSION = "3.20"
 # 3.07: LAST_BRAIN_ERROR живёт в efka/brains.py, импортирован выше.
 import os
 import re
@@ -3692,7 +3692,7 @@ async def build_status_text_172(user_id, hist_count, mem_count):
         _reason178 = ""
         try:
             _r178 = await asyncio.wait_for(_fn178(user_id, "Ответь ровно одним словом: Готов", []), timeout=20)
-            _ok178 = bool(_r178) and "готов" in str(_r178).lower()
+            _ok178 = bool(_r178) and ("готов" in str(_r178).lower() or "ready" in str(_r178).lower())  # FIX 241 (3.20): мозг может ответить "Ready" - это тоже "Готов".
             # FIX 172: Gemini - реальная модель из STABILITY. Читаем сразу после СВОЕГО вызова:
             # чужие мозги пишут сюда "Yandex (...)" / "Groq (...)" - они не начинаются с "Gemini (", так что
             # чужое значение просто не подойдёт, и останется имя по умолчанию. Гонки нет.
@@ -3701,8 +3701,12 @@ async def build_status_text_172(user_id, hist_count, mem_count):
                 if isinstance(_lb178, str) and _lb178.startswith("Gemini (") and _lb178.endswith(")"):
                     _model178 = _lb178[len("Gemini ("):-1]
             if not _ok178:
-                # FIX 240 (3.19): показываем причину, а не голое "Не ответил": "HTTP 401", "HTTP 402 (закончился баланс)", "таймаут".
-                _reason178 = LAST_BRAIN_ERROR.get(_n178, "нет ответа")
+                if _r178:
+                    # FIX 241 (3.20): мозг ответил, но не "Готов" - показываем сам ответ, а не "нет ответа".
+                    _reason178 = 'ответил: "' + str(_r178).strip().replace("\n", " ")[:30] + '"'
+                else:
+                    # FIX 240 (3.19): показываем причину, а не голое "Не ответил": "HTTP 401", "HTTP 402 (закончился баланс)", "таймаут".
+                    _reason178 = LAST_BRAIN_ERROR.get(_n178, "нет ответа")
         except Exception:
             _ok178 = False
             _reason178 = "таймаут"
