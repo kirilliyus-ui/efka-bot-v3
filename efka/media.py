@@ -1,9 +1,10 @@
-# Efka 3.12: медиа - музыка, видео, картинки: гейт диалога, ссылки на 7 сервисов, пинг сервисов, поиск картинок.
+# Efka 3.13: медиа - музыка, видео, картинки: гейт диалога, ссылки на 7 сервисов, пинг сервисов, поиск картинок.
 # Зависимостей от бота нет: гейт получает состояние игр/поездок параметрами, иначе модули закольцуются.
 # FIX 230 (3.09): выпилено из bot.py - блок Медиа по плану разрезки (Путь Б).
-# FIX 231 (3.10): выдача музыки переработана - см. _music_caption211.
+# FIX 231 (3.10): выдача музыки переработана - см. _media_result211.
 # FIX 232 (3.11): шапка "Группа - Песня" + обложка альбома - см. _resolve_track211.
 # FIX 233 (3.12): один пузырь - фото с подписью (шапка + ссылки), iTunes в группе "Слушать" - см. _media_links191.
+# FIX 234 (3.13): резолв трека - iTunes + Deezer (было: только iTunes - на Render Apple не отвечал, обложки не было).
 
 import asyncio
 import re
@@ -48,37 +49,83 @@ def _music_caption211(display, links=None):
     return f"{display}\n\n{links if links is not None else _media_links191(display)}"
 
 
+async def _itunes_track234(query):
+    # FIX 234 (3.13): iTunes Search API (без ключа) - исполнитель + обложка 600x600. None = мимо.
+    import urllib.parse as _up234
+    _term234 = _up234.quote(query)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as _s234:
+        async with _s234.get(
+                f"https://itunes.apple.com/search?term={_term234}&media=music&entity=song&limit=1&country=RU",
+                headers={"User-Agent": "Mozilla/5.0"}) as _r234:
+            if _r234.status != 200:
+                print(f"iTunes status: {_r234.status}", flush=True)
+                return None
+            _j234 = await _r234.json()
+    _res234 = (_j234.get("results") or [None])[0]
+    if not _res234:
+        print("iTunes: no results", flush=True)
+        return None
+    _artist234 = (_res234.get("artistName") or "").strip()
+    _track234 = (_res234.get("trackName") or "").strip()
+    _art234 = (_res234.get("artworkUrl100") or "").strip()
+    if _art234:
+        _art234 = _art234.replace("100x100bb.jpg", "600x600bb.jpg")
+    if not (_artist234 and _track234):
+        return None
+    return f"{_artist234} - {_track234}", (_art234 or None)
+
+
+async def _deezer_track234(query):
+    # FIX 234 (3.13): Deezer Search API (без ключа) - запасной провайдер, если iTunes не ответил.
+    # Обложка cover_xl (1000x1000), иначе cover_medium (500x500).
+    import urllib.parse as _up234
+    _term234 = _up234.quote(query)
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as _s234:
+        async with _s234.get(f"https://api.deezer.com/search?q={_term234}",
+                             headers={"User-Agent": "Mozilla/5.0"}) as _r234:
+            if _r234.status != 200:
+                print(f"Deezer status: {_r234.status}", flush=True)
+                return None
+            _j234 = await _r234.json()
+    _res234 = (_j234.get("data") or [None])[0]
+    if not _res234:
+        print("Deezer: no results", flush=True)
+        return None
+    _artist234 = ((_res234.get("artist") or {}).get("name") or "").strip()
+    _track234 = (_res234.get("title") or "").strip()
+    _album234 = _res234.get("album") or {}
+    _art234 = (_album234.get("cover_xl") or _album234.get("cover_medium") or "").strip()
+    if not (_artist234 and _track234):
+        return None
+    return f"{_artist234} - {_track234}", (_art234 or None)
+
+
 async def _resolve_track211(query):
-    # FIX 232 (3.11): исполнитель + обложка альбома через iTunes Search API (без ключа).
-    # Было: шапка - сырой запрос ("Comfortably Numb"), обложки нет. Стало: резолв даёт
-    # "Pink Floyd - Comfortably Numb" + artworkUrl100 -> 600x600. iTunes лёг / нет совпадения -
+    # FIX 234 (3.13): исполнитель + обложка: сначала iTunes, не дал - Deezer. Оба мимо -
     # fallback: шапка = запрос как есть, обложки нет, поиск музыки всё равно работает.
-    import urllib.parse as _up232
-    _q232 = (query or "").strip()
-    if not _q232:
-        return _q232, None
-    try:
-        _term232 = _up232.quote(_q232)
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5)) as _s232:
-            async with _s232.get(
-                    f"https://itunes.apple.com/search?term={_term232}&media=music&entity=song&limit=1&country=RU",
-                    headers={"User-Agent": "Mozilla/5.0"}) as _r232:
-                if _r232.status != 200:
-                    return _q232, None
-                _j232 = await _r232.json()
-        _res232 = (_j232.get("results") or [None])[0]
-        if not _res232:
-            return _q232, None
-        _artist232 = (_res232.get("artistName") or "").strip()
-        _track232 = (_res232.get("trackName") or "").strip()
-        _art232 = (_res232.get("artworkUrl100") or "").strip()
-        if _art232:
-            _art232 = _art232.replace("100x100bb.jpg", "600x600bb.jpg")
-        _display232 = f"{_artist232} - {_track232}" if _artist232 and _track232 else _q232
-        return _display232, (_art232 or None)
-    except Exception as _e232:
-        print(f"Track resolve fail: {_e232}", flush=True)
-        return _q232, None
+    _q234 = (query or "").strip()
+    if not _q234:
+        return _q234, None
+    for _fn234 in (_itunes_track234, _deezer_track234):
+        try:
+            _res234 = await _fn234(_q234)
+        except Exception as _e234:
+            print(f"Track resolve ({_fn234.__name__}) fail: {_e234}", flush=True)
+            continue
+        if _res234:
+            return _res234
+    return _q234, None
+
+
+def music_history_line(user_id):
+    """Строка в историю про музыку: натуральная фраза с названием трека, а не плейсхолдер.
+    Было: "[ссылки на музыку/видео]" - мозг видел скобки как свой ответ и попугайничал их в чат.
+    Стало: "Нашла песню: Pink Floyd - Comfortably Numb, скинула ссылки." - и контекст есть, и попугайничать нечего."""
+    _ctx234 = _MUSIC_CTX211.get(user_id) or {}
+    _track234 = (_ctx234.get("track") or _ctx234.get("query") or "").strip()
+    if _track234:
+        return f"Нашла песню: {_track234}, скинула ссылки."
+    return "Нашла песню, скинула ссылки."
 
 
 async def search_yandex_music(query, user_id=None):
@@ -190,6 +237,8 @@ _MUSIC_WORDS211 = {"можешь", "найди", "найти", "поищи", "п
 def _music_clean211(text):
     # Чистка запроса от служебных слов, регистр запроса сохраняем ("Кино - Кукушка", "Comfortably Numb").
     _t = (text or "").strip()
+    # FIX 234 (3.13): опечатки "найдёшь" - иначе "Надешь песенку?" искала бы трек "надешь".
+    _t = re.sub(r"\b(надешь|надеш|наидешь|наидеш|найдеш|найдёш)\b", "найдёшь", _t, flags=re.I)
     for _ph in sorted(_MUSIC_PHRASES211, key=len, reverse=True):
         _t = re.sub(re.escape(_ph), " ", _t, flags=re.I)
     _out = []
@@ -241,11 +290,13 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
             return await search_yandex_music(_q217, user_id)  # FIX 232 (3.11): резолв трека + обложка - внутри поиска.
     if any(w in _low for w in ("поиграем", "играть", "в города", "угадай", "камень", "ножницы")):
         return None  # "давай поиграем" - игра, а не музыка
-    _strong = any(w in _low for w in ("песн", "трек", "музык", "альбом", "клип", "послушать", "включи", "поставь музыку"))
+    # FIX 234 (3.13): "песен" - отдельно: "песенку/песенке/песен" НЕ содержат "песн" (п-е-с-е-н-к-у),
+    # а "надешь" не содержит "найд" - иначе "Надешь песенку?" вообще не виделась как музыка и падала мозгу.
+    _strong = any(w in _low for w in ("песн", "песен", "трек", "музык", "альбом", "клип", "послушать", "включи", "поставь музыку"))
     # FIX 216 (2.96): глаголы - по префиксу: "найд" ловит найди/найти/найдёшь/найдёт/найдут/найду, "поищ" - поищи/поищешь/поищет, "включ"/"постав" - включишь/поставишь. Иначе "Найдёшь песню?" при контексте пересылала старые ссылки вместо вопроса про название.
-    _verb = any(v in _low for v in ("найд", "поищ", "поиск", "можешь найти", "можешь поискать", "включ", "постав"))
+    _verb = any(v in _low for v in ("найд", "наде", "поищ", "поиск", "можешь найти", "можешь поискать", "включ", "постав"))
     _weak = any(w in _low for w in ("видео", "ютуб", "youtube", "rutube", "версию", "версия", "ссылку", "ссылка", "ссылки", "скинь", "давай", "первая", "первый", "первое", "вторая", "второй", "второе", "я про", "не видно", "ещё раз", "еще раз"))
-    _is_music = _strong or (_verb and any(w in _low for w in ("песн", "трек", "музык", "альбом", "клип", "послушать")))
+    _is_music = _strong or (_verb and any(w in _low for w in ("песн", "песен", "трек", "музык", "альбом", "клип", "послушать")))
     # FIX 215b (2.95): "Найди Кино - Кукушка" - глагол + название, без слова "песня".
     # Было: гейт возвращал None, запрос падал мозгу, а промпт врёт мозгу "ссылки уже даны" - ссылок не было.
     # Не-музыкальные "Найди..." не трогаем - по маркерам других фич.
@@ -259,7 +310,7 @@ async def _music_gate211(user_id, user_text, game_state=None, trip_pending=None)
         # FIX 215 (2.95): новый запрос без названия - НЕ пересылаем старые ссылки.
         # Было: "Найди мне песню" при любом контексте отвечала "Вот, держи" ссылками на прошлый
         # запрос (в диалоге Кира - ссылки на "могу"). Повтор - только для повторов.
-        _fresh215 = (any(w in _low for w in ("песн", "трек", "музык", "альбом", "клип", "послушать"))
+        _fresh215 = (any(w in _low for w in ("песн", "песен", "трек", "музык", "альбом", "клип", "послушать"))
                       and (_verb or "нужн" in _low or "ищу" in _low or "искать" in _low
                            or "поможешь" in _low or "помоги" in _low or "помочь" in _low))
         if _fresh215:
